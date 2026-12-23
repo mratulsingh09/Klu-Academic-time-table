@@ -8,6 +8,8 @@
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       width: 310px;
+      max-height: 600px;
+      overflow-y: auto;
       font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
       background: #0f172a;
       color: #e2e8f0;
@@ -141,7 +143,35 @@
     .pv-badge-practical { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
     .pv-badge-room      { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; font-weight: 800; }
     .pv-badge-sec       { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
+    .pv-ltps            { display: flex; align-items: center; justify-content: center; gap: 3px; margin-top: 3px; }
+    .pv-pill            { width: 15px; height: 15px; font-size: 8.5px; font-weight: 800; border-radius: 3px; display: inline-flex; align-items: center; justify-content: center; background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; }
+    .pv-pill.active     { background: #f0fdf4; color: #15803d; border-color: #4ade80; }
+    .pv-struct          { font-size: 8.5px; color: #64748b; font-weight: 700; background: #f1f5f9; padding: 0 4px; border-radius: 3px; border: 1px solid #cbd5e1; }
+    .pv-att             { margin-top: 4px; border-top: 1px dashed #cbd5e1; padding-top: 4px; display: flex; flex-direction: column; gap: 3px; }
+    .pv-bar             { background: #e2e8f0; height: 5px; border-radius: 99px; position: relative; overflow: hidden; }
+    .pv-fill            { height: 100%; background: linear-gradient(90deg, #22c55e, #16a34a); border-radius: 99px; }
+    .pv-tick            { position: absolute; top: 0; bottom: 0; width: 2px; background: rgba(15,23,42,0.8); }
+    .pv-bunk            { font-size: 9px; font-weight: 800; color: #15803d; background: #dcfce7; border: 1px solid #bbf7d0; border-radius: 4px; padding: 2px 4px; }
 
+    .lunch-grid { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+    .lunch-phase-row { display:flex; align-items:center; justify-content:space-between; gap:5px; font-size:11px; color:#cbd5e1; }
+    .lunch-phase-row select {
+      min-width:90px; padding:4px 5px; border:1px solid #334155; border-radius:5px;
+      background:#1e293b; color:#f8fafc; font-size:10px;
+    }
+    .lunch-help { color:#64748b; font-size:9.5px; line-height:1.35; margin-top:8px; }
+    .attendance-controls { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:9px; }
+    .attendance-controls label { display:flex; flex-direction:column; gap:4px; color:#94a3b8; font-size:9px; }
+    .attendance-controls input, .attendance-controls select {
+      width:100%; min-width:0; padding:5px 6px; border:1px solid #334155; border-radius:5px;
+      background:#1e293b; color:#f8fafc; font-size:10px;
+    }
+    #refresh-attendance-btn {
+      width:100%; margin-top:7px; padding:6px; border:1px solid #2563eb; border-radius:6px;
+      background:#1d4ed8; color:#fff; font-size:10px; font-weight:700; cursor:pointer;
+    }
+    #refresh-attendance-btn:disabled { opacity:.55; cursor:wait; }
+    #att-fetch-status { color:#94a3b8; font-size:9.5px; line-height:1.35; margin-top:6px; }
 
     /* Footer */
     .footer { padding: 8px 16px; font-size: 10px; color: #334155; text-align: center; }
@@ -183,7 +213,7 @@
     <div class="section-label">Display Mode</div>
     <div class="mode-selector">
       <button class="mode-btn" id="mode-name" data-mode="name-only">
-        <span class="icon">📖</span>Name only
+        <span class="icon">📖</span>Name + Code
       </button>
       <button class="mode-btn" id="mode-both" data-mode="code+name">
         <span class="icon">🔖</span>Code + Name
@@ -212,6 +242,63 @@
       </div>
     </div>
     <div id="att-cache-info" style="font-size:10.5px;color:#64748b;margin-top:8px;line-height:1.4;"></div>
+    <div class="attendance-controls">
+      <label>Academic year
+        <input id="attendance-year" type="text" value="2026-2027" inputmode="numeric" />
+      </label>
+      <label>Attendance shown
+        <select id="attendance-semester">
+          <option value="Odd Sem">Odd Sem</option>
+          <option value="Even Sem">Even Sem</option>
+          <option value="Summer Term">Summer Term</option>
+          <option value="Term3">Term3</option>
+        </select>
+      </label>
+    </div>
+    <button id="refresh-attendance-btn" type="button">↻ Refresh all semesters</button>
+    <div id="att-fetch-status" role="status" aria-live="polite"></div>
+  </div>
+
+  <div class="section" id="lunch-section">
+    <div class="section-label">Lunch Phase by Day</div>
+    <div class="lunch-grid">
+      <label class="lunch-phase-row">Mon
+        <select class="lunch-phase-select" data-day="1">
+          <option value="auto">Auto</option><option value="phase1">Phase 1</option><option value="phase2">Phase 2</option><option value="phase3">Phase 3</option>
+        </select>
+      </label>
+      <label class="lunch-phase-row">Tue
+        <select class="lunch-phase-select" data-day="2">
+          <option value="auto">Auto</option><option value="phase1">Phase 1</option><option value="phase2">Phase 2</option><option value="phase3">Phase 3</option>
+        </select>
+      </label>
+      <label class="lunch-phase-row">Wed
+        <select class="lunch-phase-select" data-day="3">
+          <option value="auto">Auto</option><option value="phase1">Phase 1</option><option value="phase2">Phase 2</option><option value="phase3">Phase 3</option>
+        </select>
+      </label>
+      <label class="lunch-phase-row">Thu
+        <select class="lunch-phase-select" data-day="4">
+          <option value="auto">Auto</option><option value="phase1">Phase 1</option><option value="phase2">Phase 2</option><option value="phase3">Phase 3</option>
+        </select>
+      </label>
+      <label class="lunch-phase-row">Fri
+        <select class="lunch-phase-select" data-day="5">
+          <option value="auto">Auto</option><option value="phase1">Phase 1</option><option value="phase2">Phase 2</option><option value="phase3">Phase 3</option>
+        </select>
+      </label>
+      <label class="lunch-phase-row">Sat
+        <select class="lunch-phase-select" data-day="6">
+          <option value="auto">Auto</option><option value="phase1">Phase 1</option><option value="phase2">Phase 2</option><option value="phase3">Phase 3</option>
+        </select>
+      </label>
+      <label class="lunch-phase-row">Sun
+        <select class="lunch-phase-select" data-day="0">
+          <option value="auto">Auto</option><option value="phase1">Phase 1</option><option value="phase2">Phase 2</option><option value="phase3">Phase 3</option>
+        </select>
+      </label>
+    </div>
+    <p class="lunch-help">Auto shows a phase only when exactly one lunch window is fully free of classes.</p>
   </div>
 
 

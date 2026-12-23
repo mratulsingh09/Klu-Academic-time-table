@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "KL Subject Code Replacer",
-  "version": "2.0.0",
-  "description": "Replaces subject codes with full subject names, color-coded session badges, and prominent classroom indicators on KL University ERP.",
+  "version": "3.2.0",
+  "description": "Replaces subject codes with full subject names, color-coded session badges, LTPS breakdown, attendance bunk calculator, and live schedule bar on KL University ERP.",
   "permissions": ["storage", "tabs"],
   "host_permissions": [
     "*://newerp.kluniversity.in/*",
@@ -24,7 +24,7 @@
       ],
       "js": ["content.js"],
       "run_at": "document_idle",
-      "all_frames": true
+      "all_frames": false
     }
   ],
   "icons": {

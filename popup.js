@@ -18,21 +18,38 @@ const PREVIEWS = {
   'name-only': `
     <div class="pv-card">
       <div class="pv-title">Front End Development Frameworks for Web Applications</div>
-      <div class="pv-badges">
-        <span class="pv-badge pv-badge-practical">Practical</span>
-        <span class="pv-badge pv-badge-room">📍 Room C307</span>
-        <span class="pv-badge pv-badge-sec">S-1</span>
-      </div>
-    </div>
-  `,
-  'code+name': `
-    <div class="pv-card">
-      <div class="pv-title">Front End Development Frameworks for Web Applications</div>
       <div class="pv-code">25CS2101L</div>
       <div class="pv-badges">
         <span class="pv-badge pv-badge-practical">Practical</span>
         <span class="pv-badge pv-badge-room">📍 Room C307</span>
         <span class="pv-badge pv-badge-sec">S-1</span>
+      </div>
+      <div class="pv-ltps">
+        <span class="pv-pill">L</span><span class="pv-pill active">P</span> <span class="pv-struct">3-0-2-1</span>
+      </div>
+      <div class="pv-att">
+        <div style="font-size:9.5px;color:#475569;font-weight:700">Attended 24 / 30 (80.0%)</div>
+        <div class="pv-bar"><div class="pv-fill" style="width:80%"></div><div class="pv-tick" style="left:75%"></div></div>
+        <div class="pv-bunk">✅ You can skip 2 classes</div>
+      </div>
+    </div>
+  `,
+  'code+name': `
+    <div class="pv-card">
+      <div class="pv-code">25CS2101L</div>
+      <div class="pv-title">Front End Development Frameworks for Web Applications</div>
+      <div class="pv-badges">
+        <span class="pv-badge pv-badge-practical">Practical</span>
+        <span class="pv-badge pv-badge-room">📍 Room C307</span>
+        <span class="pv-badge pv-badge-sec">S-1</span>
+      </div>
+      <div class="pv-ltps">
+        <span class="pv-pill">L</span><span class="pv-pill active">P</span> <span class="pv-struct">3-0-2-1</span>
+      </div>
+      <div class="pv-att">
+        <div style="font-size:9.5px;color:#475569;font-weight:700">Attended 24 / 30 (80.0%)</div>
+        <div class="pv-bar"><div class="pv-fill" style="width:80%"></div><div class="pv-tick" style="left:75%"></div></div>
+        <div class="pv-bunk">✅ You can skip 2 classes</div>
       </div>
     </div>
   `
@@ -66,21 +83,191 @@ function applyUI(enabled, mode) {
 
 const thresholdInput = document.getElementById('threshold-input');
 const attCacheInfo   = document.getElementById('att-cache-info');
+const attFetchStatus = document.getElementById('att-fetch-status');
+const attendanceYearInput = document.getElementById('attendance-year');
+const attendanceSemesterSelect = document.getElementById('attendance-semester');
+const refreshAttendanceButton = document.getElementById('refresh-attendance-btn');
+const lunchPhaseSelects = document.querySelectorAll('.lunch-phase-select');
+const LUNCH_PHASE_KEY = 'kl_lunch_phase_by_day';
+const ATTENDANCE_KEY = 'kl_erp_attendance';
+const ATTENDANCE_TERMS_KEY = 'kl_erp_attendance_by_term';
+const ATTENDANCE_META_KEY = 'kl_erp_attendance_meta';
+const ATTENDANCE_CONFIG_KEY = 'kl_erp_attendance_config';
+const ATTENDANCE_SEMESTERS = ['Odd Sem', 'Even Sem', 'Summer Term', 'Term3'];
+const DEFAULT_ATTENDANCE_CONFIG = {
+  academicYear: '2026-2027',
+  activeSemester: 'Odd Sem',
+  semesters: ATTENDANCE_SEMESTERS
+};
+
+function termKey(config) {
+  return `${config.academicYear}::${config.activeSemester}`;
+}
+
+function formatUpdatedAt(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
+}
+
+function renderAttendanceInfo(data) {
+  const config = { ...DEFAULT_ATTENDANCE_CONFIG, ...(data[ATTENDANCE_CONFIG_KEY] || {}) };
+  if (attendanceYearInput) attendanceYearInput.value = config.academicYear;
+  if (attendanceSemesterSelect) {
+    attendanceSemesterSelect.value = ATTENDANCE_SEMESTERS.includes(config.activeSemester)
+      ? config.activeSemester
+      : DEFAULT_ATTENDANCE_CONFIG.activeSemester;
+  }
+
+  const key = termKey(config);
+  const termData = data[ATTENDANCE_TERMS_KEY] || {};
+  const entry = termData[key];
+  const canUseLegacyCache = !entry &&
+    Object.keys(termData).length === 0 &&
+    config.activeSemester === DEFAULT_ATTENDANCE_CONFIG.activeSemester;
+  const rows = entry?.rows || (canUseLegacyCache ? data[ATTENDANCE_KEY] || [] : []);
+  const termMeta = data[ATTENDANCE_META_KEY]?.terms?.[key] || {};
+  const overall = data[ATTENDANCE_META_KEY]?.overall || {};
+  const updatedAt = formatUpdatedAt(entry?.updatedAt || termMeta.updatedAt);
+
+  if (attCacheInfo) {
+    if (rows.length) {
+      const freshness = updatedAt
+        ? ` · Updated ${updatedAt}`
+        : (entry?.legacy ? ' · Legacy cache; update time unavailable' : '');
+      attCacheInfo.textContent = `${rows.length} subjects cached for ${config.activeSemester}${freshness}`;
+    } else {
+      attCacheInfo.textContent = 'No cached attendance for this semester yet.';
+    }
+  }
+  if (attFetchStatus) {
+    if (termMeta.status === 'error') {
+      attFetchStatus.textContent = termMeta.stale
+        ? `Refresh failed; showing old data. ${termMeta.message || ''}`.trim()
+        : (termMeta.message || 'Attendance refresh failed.');
+    } else if (overall.status === 'partial') {
+      attFetchStatus.textContent = overall.message || 'Some semester requests failed; cached data was kept.';
+    } else if (overall.status === 'ok' && overall.updatedAt) {
+      attFetchStatus.textContent = `Last refresh ${formatUpdatedAt(overall.updatedAt)}.`;
+    } else {
+      attFetchStatus.textContent = '';
+    }
+  }
+}
+
+function saveAttendanceConfig(callback) {
+  const academicYear = attendanceYearInput?.value.trim() || '';
+  if (!academicYear) {
+    if (attFetchStatus) attFetchStatus.textContent = 'Enter an academic year before refreshing.';
+    return;
+  }
+  const config = {
+    academicYear,
+    activeSemester: attendanceSemesterSelect?.value || DEFAULT_ATTENDANCE_CONFIG.activeSemester,
+    semesters: ATTENDANCE_SEMESTERS
+  };
+  storage.set({ [ATTENDANCE_CONFIG_KEY]: config }, () => {
+    const error = typeof chrome !== 'undefined' ? chrome.runtime?.lastError : null;
+    if (error) {
+      if (attFetchStatus) attFetchStatus.textContent = `Could not save attendance settings: ${error.message}`;
+      return;
+    }
+    if (callback) callback(config);
+  });
+}
+
+function applyLunchPhaseSelections(selections = {}) {
+  lunchPhaseSelects.forEach(select => {
+    const savedValue = selections[select.dataset.day] || 'auto';
+    select.value = [...select.options].some(option => option.value === savedValue)
+      ? savedValue
+      : 'auto';
+  });
+}
 
 // ── Load saved state on popup open ────────────────────────────────────────
-storage.get({ enabled: true, mode: 'name-only', threshold: 75, kl_erp_attendance: [] }, res => {
+storage.get({
+  enabled: true,
+  mode: 'name-only',
+  threshold: 75,
+  [ATTENDANCE_KEY]: [],
+  [ATTENDANCE_TERMS_KEY]: {},
+  [ATTENDANCE_META_KEY]: {},
+  [ATTENDANCE_CONFIG_KEY]: DEFAULT_ATTENDANCE_CONFIG,
+  [LUNCH_PHASE_KEY]: {}
+}, res => {
   applyUI(res.enabled, res.mode);
   if (thresholdInput) {
     thresholdInput.value = res.threshold || 75;
   }
-  if (attCacheInfo) {
-    const rows = res.kl_erp_attendance || [];
-    if (rows.length > 0) {
-      attCacheInfo.innerHTML = `<span style="color:#4ade80">●</span> <strong>${rows.length}</strong> subjects synced from ERP`;
-    } else {
-      attCacheInfo.innerHTML = `<span style="color:#facc15">●</span> No ERP attendance yet &mdash; open Attendance page to sync`;
+  applyLunchPhaseSelections(res[LUNCH_PHASE_KEY]);
+  renderAttendanceInfo(res);
+});
+
+if (attendanceYearInput) {
+  attendanceYearInput.addEventListener('change', () => saveAttendanceConfig());
+}
+if (attendanceSemesterSelect) {
+  attendanceSemesterSelect.addEventListener('change', () => saveAttendanceConfig());
+}
+if (refreshAttendanceButton) {
+  refreshAttendanceButton.addEventListener('click', () => {
+    if (!attendanceYearInput?.value.trim()) {
+      if (attFetchStatus) attFetchStatus.textContent = 'Enter an academic year before refreshing.';
+      return;
     }
-  }
+    refreshAttendanceButton.disabled = true;
+    if (attFetchStatus) attFetchStatus.textContent = 'Saving settings and contacting the ERP…';
+    saveAttendanceConfig(() => {
+      chrome.tabs.query({ active: true, currentWindow: true }, tabs => {
+        const queryError = typeof chrome !== 'undefined' ? chrome.runtime?.lastError : null;
+        if (queryError || !tabs?.[0]?.id) {
+          refreshAttendanceButton.disabled = false;
+          if (attFetchStatus) attFetchStatus.textContent = queryError?.message || 'Open your KL ERP timetable before refreshing.';
+          return;
+        }
+        chrome.tabs.sendMessage(tabs[0].id, { type: 'KL_REFRESH_ATTENDANCE' }, response => {
+          const sendError = typeof chrome !== 'undefined' ? chrome.runtime?.lastError : null;
+          refreshAttendanceButton.disabled = false;
+          if (sendError) {
+            if (attFetchStatus) attFetchStatus.textContent = 'Open or reload your KL ERP timetable before refreshing attendance.';
+            return;
+          }
+          if (attFetchStatus) {
+            attFetchStatus.textContent = response?.message ||
+              (response?.ok ? 'Attendance refreshed.' : 'Attendance refresh failed. Cached data was kept.');
+          }
+        });
+      });
+    });
+  });
+}
+
+if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !(
+      changes[ATTENDANCE_KEY] ||
+      changes[ATTENDANCE_TERMS_KEY] ||
+      changes[ATTENDANCE_META_KEY] ||
+      changes[ATTENDANCE_CONFIG_KEY]
+    )) return;
+    storage.get({
+      [ATTENDANCE_KEY]: [],
+      [ATTENDANCE_TERMS_KEY]: {},
+      [ATTENDANCE_META_KEY]: {},
+      [ATTENDANCE_CONFIG_KEY]: DEFAULT_ATTENDANCE_CONFIG
+    }, renderAttendanceInfo);
+  });
+}
+
+lunchPhaseSelects.forEach(select => {
+  select.addEventListener('change', () => {
+    storage.get({ [LUNCH_PHASE_KEY]: {} }, res => {
+      const selections = { ...(res[LUNCH_PHASE_KEY] || {}) };
+      selections[select.dataset.day] = select.value;
+      storage.set({ [LUNCH_PHASE_KEY]: selections });
+    });
+  });
 });
 
 // ── ON/OFF toggle ──────────────────────────────────────────────────────────
