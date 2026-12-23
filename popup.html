@@ -172,6 +172,20 @@
     }
     #refresh-attendance-btn:disabled { opacity:.55; cursor:wait; }
     #att-fetch-status { color:#94a3b8; font-size:9.5px; line-height:1.35; margin-top:6px; }
+    .faculty-summary { color:#94a3b8; font-size:10px; line-height:1.4; }
+    .faculty-list {
+      display:flex; flex-direction:column; gap:6px; max-height:190px; overflow-y:auto;
+      margin-top:8px; padding-right:3px; user-select:text;
+    }
+    .faculty-course { padding:7px; border:1px solid #293548; border-radius:6px; background:#111c30; }
+    .faculty-course-heading { display:flex; flex-direction:column; gap:2px; margin-bottom:5px; }
+    .faculty-course-code { color:#93c5fd; font:700 9px ui-monospace,monospace; }
+    .faculty-course-name { color:#e2e8f0; font-size:10px; font-weight:700; line-height:1.3; }
+    .faculty-entry { display:grid; grid-template-columns:54px minmax(0,1fr); gap:5px; padding-top:4px; }
+    .faculty-entry + .faculty-entry { border-top:1px solid #1e293b; }
+    .faculty-entry-meta { color:#64748b; font-size:8.5px; line-height:1.35; }
+    .faculty-entry-name { color:#cbd5e1; font-size:9.5px; font-weight:600; overflow-wrap:anywhere; }
+    .page-notice { padding:18px 16px; color:#94a3b8; font-size:12px; line-height:1.5; text-align:center; }
 
     /* Footer */
     .footer { padding: 8px 16px; font-size: 10px; color: #334155; text-align: center; }
@@ -181,6 +195,7 @@
 </head>
 <body>
 
+  <div id="popup-content" hidden>
   <div class="header">
     <div class="logo">KL</div>
     <div class="header-text">
@@ -226,6 +241,14 @@
       <div class="arrow">↓ formatted view</div>
       <div id="preview-after"></div>
     </div>
+  </div>
+
+  <div class="section" id="faculty-section" hidden>
+    <div class="section-label">Course Faculty</div>
+    <div id="faculty-summary" class="faculty-summary" role="status" aria-live="polite">
+      Faculty details sync automatically when your timetable is open.
+    </div>
+    <div id="faculty-list" class="faculty-list"></div>
   </div>
 
   <!-- Attendance Target -->
@@ -304,6 +327,11 @@
 
   <div class="footer">
     Works on <a href="https://newerp.kluniversity.in" target="_blank">newerp.kluniversity.in</a>
+  </div>
+  </div>
+
+  <div id="page-notice" class="page-notice" role="status" hidden>
+    Open your KL University timetable to use this extension.
   </div>
 
   <script src="popup.js"></script>

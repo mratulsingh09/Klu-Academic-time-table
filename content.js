@@ -61,6 +61,255 @@ const KLU_PERIOD_CONFIG = {
 
   Object.assign(subjectMap, customSubjects);
 
+  // ── Faculty mapping learned from the ERP Courses profile table ─────────────
+  let facultyMappings = {};
+  let facultyMappingsUpdatedAt = 0;
+  await new Promise(r => {
+    try {
+      chrome.storage.local.get(['kl_faculty_mappings', 'kl_faculty_mappings_updated_at'], d => {
+        const error = chrome.runtime.lastError;
+        if (error) {
+          console.error('[KL] Could not read cached faculty details:', error.message);
+          r();
+          return;
+        }
+        if (d.kl_faculty_mappings) facultyMappings = d.kl_faculty_mappings;
+        facultyMappingsUpdatedAt = Number(d.kl_faculty_mappings_updated_at) || 0;
+        r();
+      });
+    } catch (error) {
+      console.error('[KL] Could not read cached faculty details:', error);
+      r();
+    }
+  });
+
+  function normalizeFacultyCode(code) {
+    return String(code || '')
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, '')
+      .replace(/[L]$/, '');
+  }
+
+  function normalizeFacultySection(section) {
+    const value = String(section || '').trim().toUpperCase();
+    const match = value.match(/S[-\s]*(\d+)/);
+    return match ? `S-${match[1]}` : value.replace(/\s+/g, '');
+  }
+
+  function addFacultyRows(sourceDocument, mappings) {
+    let rowsFound = 0;
+
+    for (const table of sourceDocument.querySelectorAll('table')) {
+      const headerRow = table.querySelector('thead tr') || table.querySelector('tr');
+      if (!headerRow) continue;
+      const headers = [...headerRow.querySelectorAll('th, td')]
+        .map(cell => cell.textContent.trim().toLowerCase().replace(/\s+/g, ' '));
+      const courseCodeIndex = headers.findIndex(h => h.includes('coursecode') || h.includes('course code') || h.includes('subject code'));
+      const courseDescIndex = headers.findIndex(h => h.includes('coursedesc') || h.includes('course desc') || h.includes('course name') || h === 'subject');
+      const ltpsIndex = headers.findIndex(h => h === 'ltps' || h.includes('l/t/p/s') || h.includes('ltps'));
+      const sectionIndex = headers.findIndex(h => h === 'section' || h.includes('section'));
+      const yearIndex = headers.findIndex(h => h === 'academicyear' || h.includes('academic year'));
+      const semesterIndex = headers.findIndex(h => h === 'semester' || h.includes('semester'));
+      const facultyIndex = headers.findIndex(h => h.includes('facultyname') || h.includes('faculty name') || h.includes('teacher'));
+      if (courseCodeIndex === -1 || facultyIndex === -1) continue;
+
+      const rows = table.querySelectorAll('tbody tr');
+      const dataRows = rows.length ? rows : [...table.querySelectorAll('tr')].slice(1);
+      for (const row of dataRows) {
+        const cells = [...row.querySelectorAll('td')];
+        if (cells.length <= Math.max(courseCodeIndex, facultyIndex)) continue;
+        const rawCode = cells[courseCodeIndex]?.textContent.trim();
+        const faculty = cells[facultyIndex]?.textContent.trim();
+        const ltps = ltpsIndex >= 0 ? cells[ltpsIndex]?.textContent.trim().toUpperCase().charAt(0) : '';
+        const courseDesc = courseDescIndex >= 0 ? cells[courseDescIndex]?.textContent.trim() : '';
+        if (!rawCode || !faculty) continue;
+
+        rowsFound++;
+        const normalizedCode = normalizeFacultyCode(rawCode);
+        const entry = mappings[normalizedCode] || { sections: {}, facultyRows: [] };
+        entry.name = entry.name || courseDesc;
+        entry.sections ||= {};
+        entry.facultyRows ||= [];
+        const section = sectionIndex >= 0 ? cells[sectionIndex]?.textContent.trim() || '' : '';
+        const sectionKey = normalizeFacultySection(section);
+        const record = {
+          name: faculty,
+          component: ['L', 'T', 'P', 'S'].includes(ltps) ? ltps : '',
+          section: sectionKey,
+          academicYear: yearIndex >= 0 ? cells[yearIndex]?.textContent.trim() || '' : '',
+          semester: semesterIndex >= 0 ? cells[semesterIndex]?.textContent.trim() || '' : ''
+        };
+        if (!entry.facultyRows.some(existing =>
+          existing.name === record.name &&
+          existing.component === record.component &&
+          existing.section === record.section &&
+          existing.academicYear === record.academicYear &&
+          existing.semester === record.semester
+        )) {
+          entry.facultyRows.push(record);
+        }
+
+        if (ltps && ['L', 'T', 'P', 'S'].includes(ltps)) {
+          if (sectionKey) {
+            entry.sections[sectionKey] ||= {};
+            if (!entry.sections[sectionKey][ltps]) entry.sections[sectionKey][ltps] = faculty;
+          } else if (!entry[ltps]) {
+            entry[ltps] = faculty;
+          }
+        } else {
+          if (!entry.default) entry.default = faculty;
+        }
+        mappings[normalizedCode] = entry;
+      }
+    }
+    return rowsFound;
+  }
+
+  function getFacultyPageCount(sourceDocument) {
+    let lastPage = 1;
+    for (const anchor of sourceDocument.querySelectorAll('a[href]')) {
+      try {
+        const url = new URL(anchor.href, location.href);
+        const route = (url.searchParams.get('r') || '').toLowerCase();
+        if (route.includes('studentcoursemappingmasterinfoview') && route.includes('tab_index_personal')) {
+          lastPage = Math.max(lastPage, Number(url.searchParams.get('page')) || 1);
+        }
+      } catch {}
+    }
+    const shown = (sourceDocument.body?.textContent || '').match(/showing\s+(\d+)\s*-\s*(\d+)\s+of\s+(\d+)\s+items/i);
+    if (shown) {
+      const pageSize = Number(shown[2]) - Number(shown[1]) + 1;
+      if (pageSize > 0) lastPage = Math.max(lastPage, Math.ceil(Number(shown[3]) / pageSize));
+    }
+    return lastPage;
+  }
+
+  function facultyCoursesUrl(page) {
+    const url = new URL('/index.php', location.origin);
+    url.searchParams.set('r', 'studentinfo/studentcoursemappingmasterinfoview/tab_index_personal');
+    url.searchParams.set('page', String(page));
+    return url.href;
+  }
+
+  async function fetchFacultyPage(page) {
+    const response = await fetch(facultyCoursesUrl(page), {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-PJAX': 'true',
+        'X-PJAX-Container': '#Studentcoursemiv',
+        Accept: 'text/html, */*; q=0.01'
+      }
+    });
+    if (response.status === 401 || response.status === 403 || response.status === 302) {
+      throw new Error('ERP session expired or access was denied. Sign in, then the faculty list will refresh automatically.');
+    }
+    if (!response.ok) {
+      throw new Error(`ERP Courses request failed (HTTP ${response.status}).`);
+    }
+    const html = await response.text();
+    const sourceDocument = new DOMParser().parseFromString(html, 'text/html');
+    if (
+      sourceDocument.querySelector('input[type="password"]') ||
+      (response.redirected && /login|signin/i.test(response.url))
+    ) {
+      throw new Error('ERP session expired. Sign in, then the faculty list will refresh automatically.');
+    }
+    return sourceDocument;
+  }
+
+  async function saveFacultyMappings(mappings, updatedAt) {
+    await new Promise((resolve, reject) => {
+      chrome.storage.local.set({
+        kl_faculty_mappings: mappings,
+        kl_faculty_mappings_updated_at: updatedAt
+      }, () => {
+        const error = chrome.runtime.lastError;
+        if (error) reject(new Error(error.message));
+        else resolve();
+      });
+    });
+  }
+
+  async function refreshFacultyMappings() {
+    const hasCachedMappings = Object.keys(facultyMappings).length > 0;
+    const cacheIsFresh = hasCachedMappings &&
+      facultyMappingsUpdatedAt > 0 &&
+      Date.now() - facultyMappingsUpdatedAt < 12 * 60 * 60 * 1000;
+    const mergedMappings = cacheIsFresh
+      ? JSON.parse(JSON.stringify(facultyMappings))
+      : {};
+    let rowsFound = addFacultyRows(document, mergedMappings);
+    let refreshComplete = cacheIsFresh;
+
+    if (!cacheIsFresh) {
+      try {
+        const firstPage = await fetchFacultyPage(1);
+        rowsFound += addFacultyRows(firstPage, mergedMappings);
+        const pageCount = Math.max(2, getFacultyPageCount(firstPage));
+        for (let page = 2; page <= pageCount; page++) {
+          const nextPage = await fetchFacultyPage(page);
+          rowsFound += addFacultyRows(nextPage, mergedMappings);
+        }
+        refreshComplete = true;
+      } catch (error) {
+        refreshComplete = false;
+        if (!rowsFound) {
+          console.warn('[KL] Could not refresh faculty details from ERP Courses:', error);
+          return;
+        }
+        console.warn('[KL] Faculty refresh was incomplete; saving available ERP course rows:', error);
+      }
+    }
+
+    if (!rowsFound) {
+      if (hasCachedMappings) return;
+      console.warn('[KL] ERP Courses did not return any course/faculty rows.');
+      return;
+    }
+    try {
+      await saveFacultyMappings(mergedMappings, refreshComplete ? Date.now() : 0);
+      facultyMappings = mergedMappings;
+      facultyMappingsUpdatedAt = refreshComplete ? Date.now() : 0;
+    } catch (error) {
+      console.error('[KL] Could not save faculty details:', error);
+    }
+  }
+
+  function getFacultyName(originalCode, typeLetter, subjectName, section) {
+    const candidates = [
+      normalizeFacultyCode(originalCode),
+      normalizeFacultyCode(String(originalCode || '').replace(/-[LTPS]\b/i, '')),
+      normalizeFacultyCode(String(originalCode || '').split(/\s+/)[0])
+    ].filter(Boolean);
+
+    for (const code of candidates) {
+      const entry = facultyMappings[code];
+      if (!entry) continue;
+      const sectionKey = normalizeFacultySection(section);
+      const sectionFaculty = sectionKey && typeLetter
+        ? entry.sections?.[sectionKey]?.[typeLetter]
+        : '';
+      if (sectionFaculty) return sectionFaculty;
+
+      const matchingFaculty = (entry.facultyRows || [])
+        .filter(row => row.component === typeLetter && (!sectionKey || row.section === sectionKey))
+        .map(row => row.name);
+      const uniqueFaculty = [...new Set(matchingFaculty)];
+      if (uniqueFaculty.length === 1) return uniqueFaculty[0];
+      if (entry.facultyRows?.length) continue;
+
+      if (typeLetter && entry[typeLetter]) return entry[typeLetter];
+      if (entry.default) return entry.default;
+      const firstFaculty = ['L', 'T', 'P', 'S'].map(letter => entry[letter]).find(Boolean);
+      if (firstFaculty) return firstFaculty;
+    }
+    return '';
+  }
+
   const lookup = {};
   for (const [code, name] of Object.entries(subjectMap || {})) {
     if (code) lookup[code.trim().toUpperCase()] = { name, originalCode: code.trim() };
@@ -174,6 +423,9 @@ const KLU_PERIOD_CONFIG = {
 
   function isTimetablePage() {
     if (isAttendancePage()) return false;
+    const url = new URL(location.href);
+    const route = `${url.pathname} ${url.searchParams.get('r') || ''}`;
+    if (!/timetable/i.test(route)) return false;
     return [...document.querySelectorAll('table:not(.kl-ltps-table)')].some(table => {
       const headerInfo = findHeaderRow(table);
       if (!headerInfo) return false;
@@ -407,7 +659,7 @@ const KLU_PERIOD_CONFIG = {
       throw new Error('The ERP attendance form points outside the signed-in ERP origin.');
     }
 
-    const method = (form.getAttribute('method') || 'get').toUpperCase();
+    const method = String(form.method || form.getAttribute('method') || 'get').trim().toUpperCase();
     if (method !== 'GET' && method !== 'POST') {
       throw new Error(`Unsupported ERP attendance form method: ${method}.`);
     }
@@ -751,6 +1003,7 @@ const KLU_PERIOD_CONFIG = {
       .kl-badge-skilling  { background:#faf5ff!important; color:#7e22ce!important; border:1px solid #e9d5ff!important; }
       .kl-badge-room      { background:#fef2f2!important; color:#b91c1c!important; border:1px solid #fecaca!important; }
       .kl-badge-section   { background:#f8fafc!important; color:#475569!important; border:1px solid #e2e8f0!important; }
+      .kl-badge-faculty   { background:#eff6ff!important; color:#1d4ed8!important; border:1px solid #bfdbfe!important; white-space:normal!important; max-width:100%!important; }
       
       /* LTPS badges & structure container */
       .kl-ltps-container { display:flex!important; align-items:center!important; justify-content:center!important; gap:5px!important; margin-top:2px!important; flex-wrap:wrap!important; }
@@ -1383,6 +1636,35 @@ const KLU_PERIOD_CONFIG = {
           grid-template-columns: 1fr 1fr !important;
         }
       }
+
+      @media (min-width: 768px) and (max-height: 850px) {
+        #kl-summary-bar { padding:6px 8px!important; margin-bottom:6px!important; }
+        .kl-sb-dashboard { grid-template-columns:minmax(0, 125px) minmax(0, 1fr) minmax(0, 260px)!important; gap:8px!important; }
+        .kl-sb-zone-now { padding:6px 8px!important; }
+        .kl-sb-zone-schedule { gap:6px!important; }
+        .kl-sb-mini-card { padding:6px 7px!important; }
+        .kl-sb-zone-stats { padding:5px 6px!important; gap:4px!important; }
+        .kl-sb-stat-tile { padding:3px 5px!important; }
+        .kl-sb-clock { font-size:17px!important; }
+
+        .kl-cell-card { gap:2px!important; padding:5px 4px!important; font-size:10px!important; }
+        .kl-subject-name { font-size:10.5px!important; line-height:1.15!important; }
+        .kl-subject-code { font-size:9px!important; margin-top:-2px!important; }
+        .kl-badges-container { gap:2px!important; margin-top:0!important; }
+        .kl-badge { padding:1px 3px!important; font-size:8.5px!important; }
+        .kl-ltps-container { gap:2px!important; margin-top:0!important; }
+        .kl-ltps-pill { width:14px!important; height:14px!important; font-size:8px!important; }
+        .kl-ltps-struct { font-size:8.5px!important; }
+        .kl-att-block { margin-top:2px!important; padding-top:2px!important; gap:2px!important; }
+        .kl-att-count { font-size:9px!important; }
+        .kl-att-bar-wrap { height:4px!important; }
+        .kl-bunk-badge { padding:1px 4px!important; font-size:8.5px!important; }
+        .kl-whatif-row { display:none!important; }
+        .kl-ltps-section { margin-top:2px!important; padding-top:2px!important; }
+        .kl-ltps-section-header { padding:2px 3px!important; }
+        .kl-free-cell-card { min-height:45px!important; padding:4px 3px!important; }
+        .kl-free-badge { padding:3px 7px!important; font-size:9.5px!important; }
+      }
     `;
     (document.head || document.documentElement).appendChild(style);
   }
@@ -1469,6 +1751,7 @@ const KLU_PERIOD_CONFIG = {
   function renderHTML(data, displayMode) {
     const { originalCode, name, typeName, typeLetter, section, room } = data;
     const T = state.threshold;
+    const facultyName = getFacultyName(originalCode, typeLetter, name, section);
 
     // Find primary matching attendance row for this specific cell type
     const attRow = findAttRow(name, typeName, originalCode);
@@ -1695,6 +1978,7 @@ const KLU_PERIOD_CONFIG = {
       tooltip = `
         <div class="kl-tooltip">
           <strong>${escapeHtml(name)}</strong><br>
+          Faculty: ${facultyName ? escapeHtml(facultyName) : 'Not available'}<br>
           Session: ${typeName || 'Standard'}${attRow.ltps ? ` [${attRow.ltps}]` : ''}<br>
           Conducted: ${attRow.conducted} · Attended: ${attRow.attended} · Absent: ${attRow.absent}<br>
           Formula: ${attRow.attended}/${attRow.conducted} × 100 = ${pctStr}%<br>
@@ -1711,7 +1995,7 @@ const KLU_PERIOD_CONFIG = {
           ${ltpsBreakdownSectionHtml}
         </div>
       `;
-      tooltip = `<div class="kl-tooltip"><strong>${escapeHtml(name)}</strong><br>${hint}</div>`;
+      tooltip = `<div class="kl-tooltip"><strong>${escapeHtml(name)}</strong><br>Faculty: ${facultyName ? escapeHtml(facultyName) : 'Not available'}<br>${hint}</div>`;
     }
 
     const displayName = name || 'Unknown subject';
@@ -1724,13 +2008,15 @@ const KLU_PERIOD_CONFIG = {
       <span class="kl-badge ${typeClass}">${escapeHtml(displayType)}</span>
       <span class="kl-badge kl-badge-room">${escapeHtml(displayRoom)}</span>
       <span class="kl-badge kl-badge-section">${escapeHtml(displaySection)}</span>
+      ${facultyName ? `<span class="kl-badge kl-badge-faculty" title="${escapeHtml(facultyName)}">👨‍🏫 ${escapeHtml(facultyName)}</span>` : ''}
     `;
     const codeHtml = `<div class="kl-subject-code">${escapeHtml(displayCode)}</div>`;
     const cardAttributes = [
       `data-course-subject="${escapeHtml(displayName)}"`,
       `data-course-type="${escapeHtml(typeLetter || '')}"`,
       `data-course-room="${escapeHtml(room || '')}"`,
-      `data-course-section="${escapeHtml(section || '')}"`
+      `data-course-section="${escapeHtml(section || '')}"`,
+      `data-course-faculty="${escapeHtml(facultyName || '')}"`
     ].join(' ');
     const headerHtml = `
       <div class="kl-subject-header-wrap">
@@ -1868,6 +2154,32 @@ const KLU_PERIOD_CONFIG = {
       });
     } catch {}
   }
+
+  function equalizeCardHeights() {
+    if (!isTimetablePage()) return;
+    document.querySelectorAll('table:not(.kl-ltps-table) tr').forEach(row => {
+      const cards = [...row.querySelectorAll('td:not([data-kl-merged-into]) .kl-cell-card')];
+      if (cards.length < 2) return;
+
+      cards.forEach(card => { card.style.height = ''; });
+      const height = Math.ceil(Math.max(...cards.map(card => card.getBoundingClientRect().height)));
+      cards.forEach(card => { card.style.height = `${height}px`; });
+    });
+  }
+
+  let cardHeightSyncFrame = null;
+  function scheduleCardHeightSync() {
+    if (cardHeightSyncFrame !== null) cancelAnimationFrame(cardHeightSyncFrame);
+    cardHeightSyncFrame = requestAnimationFrame(() => {
+      cardHeightSyncFrame = null;
+      equalizeCardHeights();
+    });
+  }
+
+  document.addEventListener('toggle', event => {
+    if (event.target.matches?.('.kl-ltps-section')) scheduleCardHeightSync();
+  }, true);
+  window.addEventListener('resize', scheduleCardHeightSync);
 
   // ── 12. Timetable Schedule Extraction & Live Status ───────────────────────
 
@@ -2793,10 +3105,12 @@ const KLU_PERIOD_CONFIG = {
     if (n > 0) {
       setTimeout(() => {
         mergeBackToBack();
+        equalizeCardHeights();
         highlightToday();
         buildSummaryBar();
       }, 150);
     } else {
+      equalizeCardHeights();
       buildSummaryBar();
     }
     return n;
@@ -2839,6 +3153,7 @@ const KLU_PERIOD_CONFIG = {
     }
     setTimeout(() => {
       mergeBackToBack();
+      equalizeCardHeights();
       highlightToday();
     }, 150);
     buildSummaryBar();
@@ -2920,6 +3235,11 @@ const KLU_PERIOD_CONFIG = {
       lunchPhaseSelections = changes[LUNCH_PHASE_KEY].newValue || {};
       renderSummaryBarContent();
     }
+    if (changes.kl_faculty_mappings) {
+      facultyMappings = changes.kl_faculty_mappings.newValue || {};
+      reapplyAll();
+      processTables();
+    }
 
     if (changes[ATT_KEY]) {
       attendanceData = changes[ATT_KEY].newValue || [];
@@ -2942,6 +3262,8 @@ const KLU_PERIOD_CONFIG = {
 
   // ── 17. Bootstrap ─────────────────────────────────────────────────────────
   if (!state.enabled) return;
+
+  if (isTimetablePage()) void refreshFacultyMappings();
 
   let attempts = 0;
   let attendanceAutoRefreshStarted = false;

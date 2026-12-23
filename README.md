@@ -8,6 +8,7 @@ Transforms cryptic timetable cells on the **KL University ERP** (`newerp.klunive
 - **Subject Name & Codes**: Every class card shows its course code and subject name; unknown codes remain visible with parsed class details.
 - **Timetable-only display**: Cards, timetable styling, and the live summary bar activate only on pages containing the ERP weekly timetable grid; other ERP pages are left unchanged.
 - **Session Badges**: Color-coded badges for Lecture, Tutorial, Practical, and Skilling + Room and Section pills.
+- **Faculty Names**: When the timetable is open, automatically reads all paginated course/faculty rows from the signed-in ERP profile and matches by course, section, and LTPS component. The extension popup is available only on the timetable page.
 - **Attendance Analysis**:
   - Live calculation using user-configured **Threshold** (default 75%).
   - **Safe Skips Alert**: e.g., "You can skip 3 classes" or "On the edge".

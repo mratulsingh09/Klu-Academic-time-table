@@ -88,11 +88,17 @@ const attendanceYearInput = document.getElementById('attendance-year');
 const attendanceSemesterSelect = document.getElementById('attendance-semester');
 const refreshAttendanceButton = document.getElementById('refresh-attendance-btn');
 const lunchPhaseSelects = document.querySelectorAll('.lunch-phase-select');
+const popupContent = document.getElementById('popup-content');
+const pageNotice = document.getElementById('page-notice');
+const facultySection = document.getElementById('faculty-section');
+const facultySummary = document.getElementById('faculty-summary');
+const facultyList = document.getElementById('faculty-list');
 const LUNCH_PHASE_KEY = 'kl_lunch_phase_by_day';
 const ATTENDANCE_KEY = 'kl_erp_attendance';
 const ATTENDANCE_TERMS_KEY = 'kl_erp_attendance_by_term';
 const ATTENDANCE_META_KEY = 'kl_erp_attendance_meta';
 const ATTENDANCE_CONFIG_KEY = 'kl_erp_attendance_config';
+const FACULTY_KEY = 'kl_faculty_mappings';
 const ATTENDANCE_SEMESTERS = ['Odd Sem', 'Even Sem', 'Summer Term', 'Term3'];
 const DEFAULT_ATTENDANCE_CONFIG = {
   academicYear: '2026-2027',
@@ -155,6 +161,114 @@ function renderAttendanceInfo(data) {
   }
 }
 
+function getFacultyRows(entry) {
+  if (Array.isArray(entry.facultyRows) && entry.facultyRows.length) {
+    return entry.facultyRows;
+  }
+
+  const rows = [];
+  for (const [section, components] of Object.entries(entry.sections || {})) {
+    for (const [component, name] of Object.entries(components || {})) {
+      if (name) rows.push({ name, component, section });
+    }
+  }
+  if (rows.length) return rows;
+
+  for (const component of ['L', 'T', 'P', 'S']) {
+    if (entry[component]) rows.push({ name: entry[component], component });
+  }
+  if (!rows.length && entry.default) rows.push({ name: entry.default });
+  return rows;
+}
+
+function renderFacultyInfo(mappings = {}) {
+  if (!facultySummary || !facultyList) return;
+  facultyList.replaceChildren();
+
+  const courses = Object.entries(mappings)
+    .map(([code, entry]) => ({
+      code,
+      name: entry?.name || '',
+      rows: getFacultyRows(entry || {})
+    }))
+    .filter(course => course.rows.length)
+    .sort((a, b) => a.code.localeCompare(b.code));
+
+  if (!courses.length) {
+    facultySummary.textContent = 'No faculty details cached yet. They will sync when you visit the ERP while signed in.';
+    return;
+  }
+
+  let totalRows = 0;
+  for (const course of courses) {
+    const courseCard = document.createElement('div');
+    courseCard.className = 'faculty-course';
+
+    const heading = document.createElement('div');
+    heading.className = 'faculty-course-heading';
+    const code = document.createElement('span');
+    code.className = 'faculty-course-code';
+    code.textContent = course.code;
+    const name = document.createElement('span');
+    name.className = 'faculty-course-name';
+    name.textContent = course.name || 'Course name unavailable';
+    heading.append(code, name);
+    courseCard.appendChild(heading);
+
+    const uniqueRows = [];
+    const seen = new Set();
+    for (const row of course.rows) {
+      if (!row?.name) continue;
+      const key = [row.name, row.component, row.section, row.academicYear, row.semester].join('|');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      uniqueRows.push(row);
+    }
+
+    for (const row of uniqueRows) {
+      const item = document.createElement('div');
+      item.className = 'faculty-entry';
+      const meta = document.createElement('span');
+      meta.className = 'faculty-entry-meta';
+      meta.textContent = [row.component, row.section, row.semester, row.academicYear].filter(Boolean).join(' · ') || 'Faculty';
+      const teacher = document.createElement('span');
+      teacher.className = 'faculty-entry-name';
+      teacher.textContent = row.name;
+      item.append(meta, teacher);
+      courseCard.appendChild(item);
+      totalRows++;
+    }
+    facultyList.appendChild(courseCard);
+  }
+
+  facultySummary.textContent = `${courses.length} courses · ${totalRows} faculty assignments`;
+}
+
+function isTimetableTab(urlText) {
+  try {
+    const url = new URL(urlText);
+    if (!['erp.kluniversity.in', 'newerp.kluniversity.in'].includes(url.hostname.toLowerCase())) return false;
+    const route = (url.searchParams.get('r') || '').toLowerCase();
+    return route.includes('individualstudenttimetableget') ||
+      (url.pathname.toLowerCase().includes('timetable') && url.pathname.toLowerCase().includes('student'));
+  } catch {
+    return false;
+  }
+}
+
+function updateFacultyVisibility(mappings) {
+  if (!facultySection || !popupContent || !pageNotice || typeof chrome === 'undefined' || !chrome.tabs) return;
+  chrome.tabs.query({ active: true, currentWindow: true }, tabs => {
+    const error = chrome.runtime.lastError;
+    if (error) console.error('[KL] Could not check the active tab for timetable access:', error.message);
+    const isTimetable = !error && isTimetableTab(tabs?.[0]?.url || '');
+    popupContent.hidden = !isTimetable;
+    pageNotice.hidden = isTimetable;
+    facultySection.hidden = !isTimetable;
+    if (isTimetable) renderFacultyInfo(mappings);
+  });
+}
+
 function saveAttendanceConfig(callback) {
   const academicYear = attendanceYearInput?.value.trim() || '';
   if (!academicYear) {
@@ -194,6 +308,7 @@ storage.get({
   [ATTENDANCE_TERMS_KEY]: {},
   [ATTENDANCE_META_KEY]: {},
   [ATTENDANCE_CONFIG_KEY]: DEFAULT_ATTENDANCE_CONFIG,
+  [FACULTY_KEY]: {},
   [LUNCH_PHASE_KEY]: {}
 }, res => {
   applyUI(res.enabled, res.mode);
@@ -202,6 +317,7 @@ storage.get({
   }
   applyLunchPhaseSelections(res[LUNCH_PHASE_KEY]);
   renderAttendanceInfo(res);
+  updateFacultyVisibility(res[FACULTY_KEY]);
 });
 
 if (attendanceYearInput) {
@@ -257,6 +373,11 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
       [ATTENDANCE_META_KEY]: {},
       [ATTENDANCE_CONFIG_KEY]: DEFAULT_ATTENDANCE_CONFIG
     }, renderAttendanceInfo);
+  });
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !changes[FACULTY_KEY]) return;
+    updateFacultyVisibility(changes[FACULTY_KEY].newValue || {});
   });
 }
 
