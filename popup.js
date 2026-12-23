@@ -98,7 +98,6 @@ const ATTENDANCE_KEY = 'kl_erp_attendance';
 const ATTENDANCE_TERMS_KEY = 'kl_erp_attendance_by_term';
 const ATTENDANCE_META_KEY = 'kl_erp_attendance_meta';
 const ATTENDANCE_CONFIG_KEY = 'kl_erp_attendance_config';
-const FACULTY_KEY = 'kl_faculty_mappings';
 const ATTENDANCE_SEMESTERS = ['Odd Sem', 'Even Sem', 'Summer Term', 'Term3'];
 const DEFAULT_ATTENDANCE_CONFIG = {
   academicYear: '2026-2027',
@@ -256,7 +255,7 @@ function isTimetableTab(urlText) {
   }
 }
 
-function updateFacultyVisibility(mappings) {
+function updateFacultyVisibility() {
   if (!facultySection || !popupContent || !pageNotice || typeof chrome === 'undefined' || !chrome.tabs) return;
   chrome.tabs.query({ active: true, currentWindow: true }, tabs => {
     const error = chrome.runtime.lastError;
@@ -265,7 +264,20 @@ function updateFacultyVisibility(mappings) {
     popupContent.hidden = !isTimetable;
     pageNotice.hidden = isTimetable;
     facultySection.hidden = !isTimetable;
-    if (isTimetable) renderFacultyInfo(mappings);
+    if (!isTimetable || !tabs?.[0]?.id) return;
+
+    facultySummary.textContent = 'Loading faculty details...';
+    chrome.tabs.sendMessage(tabs[0].id, { type: 'KL_GET_FACULTY_MAPPINGS' }, response => {
+      const sendError = chrome.runtime.lastError;
+      if (sendError || response?.error) {
+        const message = sendError?.message || response?.error || 'Faculty details are unavailable.';
+        console.error('[KL] Could not load timetable faculty details:', message);
+        facultySummary.textContent = `Faculty details unavailable: ${message}`;
+        facultyList.replaceChildren();
+        return;
+      }
+      renderFacultyInfo(response?.mappings || {});
+    });
   });
 }
 
@@ -308,7 +320,6 @@ storage.get({
   [ATTENDANCE_TERMS_KEY]: {},
   [ATTENDANCE_META_KEY]: {},
   [ATTENDANCE_CONFIG_KEY]: DEFAULT_ATTENDANCE_CONFIG,
-  [FACULTY_KEY]: {},
   [LUNCH_PHASE_KEY]: {}
 }, res => {
   applyUI(res.enabled, res.mode);
@@ -317,7 +328,7 @@ storage.get({
   }
   applyLunchPhaseSelections(res[LUNCH_PHASE_KEY]);
   renderAttendanceInfo(res);
-  updateFacultyVisibility(res[FACULTY_KEY]);
+  updateFacultyVisibility();
 });
 
 if (attendanceYearInput) {
@@ -375,10 +386,6 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     }, renderAttendanceInfo);
   });
 
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local' || !changes[FACULTY_KEY]) return;
-    updateFacultyVisibility(changes[FACULTY_KEY].newValue || {});
-  });
 }
 
 lunchPhaseSelects.forEach(select => {

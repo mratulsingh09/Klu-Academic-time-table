@@ -64,17 +64,49 @@ const KLU_PERIOD_CONFIG = {
   // ── Faculty mapping learned from the ERP Courses profile table ─────────────
   let facultyMappings = {};
   let facultyMappingsUpdatedAt = 0;
-  await new Promise(r => {
+  function getFacultyAccountId(text) {
+    return String(text || '').match(/\bWelcome\s+([A-Za-z0-9._-]+)/i)?.[1] || '';
+  }
+
+  async function getCurrentFacultyAccountId() {
+    const pageAccountId = getFacultyAccountId(document.body?.textContent);
+    if (pageAccountId || document.querySelector('input[type="password"]')) return pageAccountId;
+
     try {
-      chrome.storage.local.get(['kl_faculty_mappings', 'kl_faculty_mappings_updated_at'], d => {
+      const url = new URL('/index.php', location.origin);
+      url.searchParams.set('r', 'site/indexindi');
+      const response = await fetch(url.href, { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) throw new Error(`ERP account lookup failed (HTTP ${response.status}).`);
+      const html = await response.text();
+      const accountId = getFacultyAccountId(new DOMParser().parseFromString(html, 'text/html').body?.textContent);
+      if (!accountId) throw new Error('The signed-in ERP account could not be identified.');
+      return accountId;
+    } catch (error) {
+      console.warn('[KL] Could not identify the signed-in ERP account; faculty data will not be cached:', error);
+      return '';
+    }
+  }
+
+  const facultyAccountId = await getCurrentFacultyAccountId();
+  const facultyStorageKey = facultyAccountId
+    ? `kl_faculty_mappings_${encodeURIComponent(facultyAccountId)}`
+    : '';
+  const facultyUpdatedAtKey = facultyStorageKey ? `${facultyStorageKey}_updated_at` : '';
+  await new Promise(r => {
+    if (!facultyStorageKey) {
+      r();
+      return;
+    }
+    try {
+      chrome.storage.local.get([facultyStorageKey, facultyUpdatedAtKey], d => {
         const error = chrome.runtime.lastError;
         if (error) {
           console.error('[KL] Could not read cached faculty details:', error.message);
           r();
           return;
         }
-        if (d.kl_faculty_mappings) facultyMappings = d.kl_faculty_mappings;
-        facultyMappingsUpdatedAt = Number(d.kl_faculty_mappings_updated_at) || 0;
+        if (d[facultyStorageKey]) facultyMappings = d[facultyStorageKey];
+        facultyMappingsUpdatedAt = Number(d[facultyUpdatedAtKey]) || 0;
         r();
       });
     } catch (error) {
@@ -222,10 +254,11 @@ const KLU_PERIOD_CONFIG = {
   }
 
   async function saveFacultyMappings(mappings, updatedAt) {
+    if (!facultyStorageKey) return;
     await new Promise((resolve, reject) => {
       chrome.storage.local.set({
-        kl_faculty_mappings: mappings,
-        kl_faculty_mappings_updated_at: updatedAt
+        [facultyStorageKey]: mappings,
+        [facultyUpdatedAtKey]: updatedAt
       }, () => {
         const error = chrome.runtime.lastError;
         if (error) reject(new Error(error.message));
@@ -3188,6 +3221,15 @@ const KLU_PERIOD_CONFIG = {
 
   if (chrome.runtime?.onMessage && window.top === window) {
     chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+      if (message?.type === 'KL_GET_FACULTY_MAPPINGS') {
+        refreshFacultyMappings()
+          .then(() => sendResponse({ mappings: facultyMappings }))
+          .catch(error => {
+            console.error('[KL] Could not provide faculty details:', error);
+            sendResponse({ error: error.message || 'Could not load faculty details.' });
+          });
+        return true;
+      }
       if (message?.type !== 'KL_REFRESH_ATTENDANCE') return false;
       refreshAttendanceFromErp()
         .then(sendResponse)
@@ -3235,8 +3277,8 @@ const KLU_PERIOD_CONFIG = {
       lunchPhaseSelections = changes[LUNCH_PHASE_KEY].newValue || {};
       renderSummaryBarContent();
     }
-    if (changes.kl_faculty_mappings) {
-      facultyMappings = changes.kl_faculty_mappings.newValue || {};
+    if (facultyStorageKey && changes[facultyStorageKey]) {
+      facultyMappings = changes[facultyStorageKey].newValue || {};
       reapplyAll();
       processTables();
     }
@@ -3263,7 +3305,7 @@ const KLU_PERIOD_CONFIG = {
   // ── 17. Bootstrap ─────────────────────────────────────────────────────────
   if (!state.enabled) return;
 
-  if (isTimetablePage()) void refreshFacultyMappings();
+  if (!document.querySelector('input[type="password"]')) void refreshFacultyMappings();
 
   let attempts = 0;
   let attendanceAutoRefreshStarted = false;
